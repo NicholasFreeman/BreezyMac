@@ -38,3 +38,15 @@ and Swift Charts alike. It is bounded to active viewing and fully reclaimed on
 close (host teardown; verified ~130 → ~0). Do not chase it. Popover charts use a
 plain `Canvas` (not Swift Charts) to keep open-popover CPU ~0% and avoid the
 self-sizing layout loop (related to [[breezymac-phase-and-open-questions]]).
+
+**REVISIT on macOS 27+ (not yet characterized).** Everything above — the leak,
+the fixes, and the accepted residual — was measured only on macOS 26, the sole
+supported target as of v0.6.5. macOS 27 has shipped; its SwiftUI/Observation
+internals may change this behavior either way: the per-render registrar churn may
+be gone (making the open-popover residual a non-issue and the Canvas rewrite less
+necessary), or it may take a new shape that the teardown/off-@Published fixes no
+longer fully cover. Trigger to act: a user files a GitHub issue mentioning
+macOS 27, or the maintainer moves to it. Then re-run the diagnostics on 27 —
+`heap <pid>` registrar count vs uptime, and `sample <pid>` for the hot path —
+with the popover both open and closed, and re-confirm that closing still reclaims
+to ~0, before assuming this remains fixed.
