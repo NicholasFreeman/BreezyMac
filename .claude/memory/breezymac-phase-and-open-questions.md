@@ -6,7 +6,7 @@ metadata:
 ---
 
 BreezyMac (macOS fan-control app, `org.WhoCo.BreezyMac`) — on branch `main`,
-builds clean via `make build`, tested on-device (macOS 26). Currently **v0.6.2**
+builds clean via `make build`, tested on-device (macOS 26). Currently **v0.6.5**
 (bump workflow in [[breezymac-versioning]]). `CLAUDE.md` is the authoritative
 architecture/safety doc; [[breezymac-user-preferences]] and
 [[breezymac-reference-projects]] hold user tastes and reference lessons.
@@ -16,11 +16,33 @@ locales (en, en-GB, es, zh-Hans, ko, de, fr, pt-BR) in
 `Sources/App/Resources/Localizable.xcstrings` — previously only ~7 of ~79
 `String(localized:)` keys had non-English values, so most UI silently fell back
 to English. Validate coverage with `xcrun xcstringstool compile` (all 8 `.lproj`,
-79 keys each). The status-bar **popover now auto-sizes to content** with a
-`.frame(minWidth: 340)` floor + `.fixedSize()` (was hard `width: 340`), so the
-segmented mode picker's longer labels (e.g. Portuguese) aren't clipped;
-`NSHostingController.sizingOptions = [.preferredContentSize]` already lets the
-popover track the intrinsic size. All verified on-device across every locale.
+79 keys each).
+
+**Popover sizing — fixed-width (do NOT reintroduce both-axis `.fixedSize()`):**
+the status-bar popover is now a **fixed `.frame(width: 360)` that hugs only its
+height** (`.fixedSize(horizontal: false, vertical: true)`), with
+`NSHostingController.sizingOptions = [.preferredContentSize]` and
+`popover.animates = false`. v0.6.2's "auto-size to content" (`.frame(minWidth:
+340)` + both-axis `.fixedSize()` + animated popover) was a **severe CPU/energy
+regression**: the width never converged — SwiftUI measured an ideal width → set
+preferredContentSize → popover animated → the `.segmented` mode Picker reported a
+different ideal width → repeat, **every display frame**. The main thread spun in
+`_layoutSubtreeWithOldSize` → `NSAnimationContext` → SwiftUI ViewGraph →
+Observation register/cancel at **~44–85% of a core** the whole time the popover
+was open (slow popover open + ~43h CPU over 8 days of "idle" drain; also inflated
+WindowServer). Fixed in **0.6.3 (commit 4e612b9)**; verified via `sample` that
+popover-open CPU drops to ~0% (main thread idle in `mach_msg`, one ~12 ms layout
+on open). Diagnostic recipe for any "idle" CPU/energy complaint: `sample <pid>`
+and look for a `_layoutSubtreeWithOldSize`/Observation loop driven every display
+cycle. Pinning the oscillating axis (width) breaks it.
+
+**0.6.5 follow-on (same subsystem):** the popover also had an *unbounded*
+Observation-registrar leak — a retained popover host plus the 24/7 control tick
+mutating `@Published` state every 2 s — that slowed the UI after ~72 h of uptime.
+Fixed by tearing the popover host down on close and keeping the hidden tick off
+`@Published` (control temps now live in `FanController.controlSnapshot`); the
+popover charts also moved Swift Charts → a fixed-size `Canvas`. Full diagnosis,
+invariants, and the one accepted residual are in [[popover-observation-leak-fix]].
 
 ## Current mode model (Silent removed)
 
