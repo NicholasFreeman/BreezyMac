@@ -35,6 +35,15 @@ final class FanController {
     private var installRequested = false
     private var lastAppliedTargets: [Int] = []
 
+    /// Latest sensor snapshot the control law reads. Kept SEPARATE from the
+    /// `@Published AppState.telemetry` on purpose: the control tick runs every
+    /// 2 s in any engaging mode, UI or no UI, and mutating a published property
+    /// each tick fires `objectWillChange`, which wakes the retained SwiftUI chart
+    /// graph and churns/leaks Observation state continuously. The hidden tick
+    /// updates only this value; `telemetry` is published to the UI only while
+    /// some UI is actually on screen.
+    private var controlSnapshot = TelemetrySnapshot()
+
     /// Cool-idle handoff state (Automatic/Adaptive). When the control law wants
     /// (near-)zero airflow we hand every fan back to macOS auto — which, unlike a
     /// forced manual target clamped to `F{i}Mn`, can spin the fans all the way to
@@ -135,7 +144,9 @@ final class FanController {
 
         // One initial read so the first menu open shows data immediately, then
         // start polling only if the current mode/visibility warrants it.
-        state.telemetry = reader.snapshot()
+        let initial = reader.snapshot()
+        controlSnapshot = initial
+        state.telemetry = initial
         updatePolling()
     }
 
@@ -174,8 +185,10 @@ final class FanController {
     /// Take a full snapshot for the UI and record it in history, stamping the
     /// display-refresh clock so the throttled tick doesn't immediately repeat it.
     private func refreshDisplay() {
-        state.telemetry = reader.snapshot()
-        state.appendHistory(from: state.telemetry)
+        let snap = reader.snapshot()
+        controlSnapshot = snap
+        state.telemetry = snap                 // publish to the on-screen UI
+        state.appendHistory(from: snap)
         lastDisplayRefresh = Date()
     }
 
@@ -210,7 +223,11 @@ final class FanController {
 
     private func tick() {
         guard !asleep else { return }
-        state.thermalState = ProcessInfo.processInfo.thermalState
+        // Publish thermal state only when it actually changes: an unconditional
+        // assignment fires objectWillChange every tick (it's a @Published), which
+        // needlessly wakes the UI even when nothing changed.
+        let thermal = ProcessInfo.processInfo.thermalState
+        if thermal != state.thermalState { state.thermalState = thermal }
 
         if uiVisible {
             // Refresh the charts at the user's chosen cadence, subsampling this
@@ -235,9 +252,17 @@ final class FanController {
     /// Minimal temps-only read to feed the control loop between display frames.
     private func refreshControlTemps() {
         let t = reader.temperatures()
-        state.telemetry.cpuTemp = t.cpu
-        state.telemetry.gpuTemp = t.gpu
-        state.telemetry.batteryTemp = t.battery
+        controlSnapshot.cpuTemp = t.cpu
+        controlSnapshot.gpuTemp = t.gpu
+        controlSnapshot.batteryTemp = t.battery
+        // Mirror into the published telemetry only while the UI is visible, so the
+        // hidden control tick never fires objectWillChange (keeps the app idle and
+        // doesn't wake/churn the chart graph).
+        if uiVisible {
+            state.telemetry.cpuTemp = t.cpu
+            state.telemetry.gpuTemp = t.gpu
+            state.telemetry.batteryTemp = t.battery
+        }
     }
 
     private func drive() {
@@ -337,14 +362,14 @@ final class FanController {
     private func controlFraction() -> Double {
         switch state.mode {
         case .automatic:
-            return automatic.fraction(cpu: state.telemetry.cpuTemp,
-                                      gpu: state.telemetry.gpuTemp,
+            return automatic.fraction(cpu: controlSnapshot.cpuTemp,
+                                      gpu: controlSnapshot.gpuTemp,
                                       thermalState: state.thermalState,
                                       source: state.powerSource,
                                       config: state.automaticConfig,
                                       now: Date())
         case .adaptive:
-            return state.curveConfig.targetFraction(for: state.telemetry, source: state.powerSource)
+            return state.curveConfig.targetFraction(for: controlSnapshot, source: state.powerSource)
         default:
             return 0
         }

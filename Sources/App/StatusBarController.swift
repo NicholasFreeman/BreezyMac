@@ -56,6 +56,24 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     }
 
     private func configurePopover() {
+        popover.behavior = .transient      // closes when the user clicks away
+        // No resize animation. The content is a fixed-width, height-hugging SwiftUI
+        // tree (see PopoverView): animating every `preferredContentSize` change is
+        // what turned a one-shot settle into a per-frame layout loop. Keeping it off
+        // is belt-and-suspenders against any residual self-sizing churn.
+        popover.animates = false
+        popover.delegate = self
+        // NOTE: the content view controller is built lazily on show and torn down
+        // on close (see showPopover / popoverDidClose). It must NOT persist while
+        // the popover is hidden: a retained SwiftUI host stays subscribed to
+        // AppState and rebuilds its live charts on every 2 s telemetry tick, which
+        // leaks Observation/Swift-Charts state continuously (a quarter-million
+        // registrars over a few days → the "UI slows down after ~72 h" regression).
+    }
+
+    /// Build a fresh host for the popover's SwiftUI content. Created only while the
+    /// popover is on screen so nothing observes AppState while it is hidden.
+    private func makeContentViewController() -> NSViewController {
         let root = PopoverView(
             onOpenConfiguration: { [weak self] in
                 self?.closePopover()
@@ -66,14 +84,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         let hosting = NSHostingController(rootView: root)
         hosting.sizingOptions = [.preferredContentSize]   // popover tracks content size
-        popover.contentViewController = hosting
-        popover.behavior = .transient      // closes when the user clicks away
-        // No resize animation. The content is a fixed-width, height-hugging SwiftUI
-        // tree (see PopoverView): animating every `preferredContentSize` change is
-        // what turned a one-shot settle into a per-frame layout loop. Keeping it off
-        // is belt-and-suspenders against any residual self-sizing churn.
-        popover.animates = false
-        popover.delegate = self
+        return hosting
     }
 
     // MARK: Actions
@@ -89,6 +100,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         // Activating first anchors it correctly below the icon and also lets the
         // SwiftUI controls (segmented picker, sliders) receive key/mouse events.
         NSApp.activate(ignoringOtherApps: true)
+        // Build the SwiftUI host on demand (torn down on close) so nothing
+        // observes AppState while the popover is hidden.
+        if popover.contentViewController == nil {
+            popover.contentViewController = makeContentViewController()
+        }
         // `.minY` = the icon's bottom edge, so the popover drops down from it and
         // centers horizontally on the icon.
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -107,6 +123,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         onPopoverVisibilityChange?(false)
+        // Release the SwiftUI host so it stops observing AppState while hidden.
+        // (Guarded against a race where it was reopened in the same run-loop turn.)
+        if !popover.isShown { popover.contentViewController = nil }
     }
 
     private func refreshButton() {
